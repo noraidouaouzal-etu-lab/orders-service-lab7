@@ -1,4 +1,3 @@
-
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,7 +6,7 @@ metadata:
     app: orders
 
 spec:
-  replicas: 3
+  replicas: 1
 
   strategy:
     type: RollingUpdate
@@ -27,7 +26,7 @@ spec:
     spec:
       containers:
         - name: orders
-          image: noraidouaouzal/orders-service:2.1
+          image: noraidouaouzal/orders-service:2.4
           imagePullPolicy: IfNotPresent
 
           ports:
@@ -38,6 +37,8 @@ spec:
           env:
             - name: PORT
               value: "8084"
+            - name: KAFKA_BROKERS
+              value: "localhost:9092"
             - name: AUTH_URL
               value: "http://auth-service:8081"
             - name: CATALOG_URL
@@ -50,6 +51,10 @@ spec:
               value: "inventory-service:50051"
             - name: SHIPPING_URL
               value: "http://shipping-service:8086"
+
+          volumeMounts:
+            - name: orders-storage
+              mountPath: /app/msoa_sqlite_databases/orders
 
           startupProbe:
             httpGet:
@@ -78,7 +83,12 @@ spec:
           resources:
             requests:
               memory: "128Mi"
-              cpu: "100m"
+              cpu: "200m"
             limits:
               memory: "256Mi"
               cpu: "500m"
+
+      volumes:
+        - name: orders-storage
+          persistentVolumeClaim:
+            claimName: orders-data

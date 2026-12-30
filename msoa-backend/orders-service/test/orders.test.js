@@ -46,6 +46,28 @@ function createTestToken(userId, role = "CUSTOMER", overrides = {}) {
 const customerToken = createTestToken("user-1");
 const adminToken = createTestToken("admin-1", "ADMIN");
 
+// Auth 2.4 OAuth client_credentials token: no user_id or role.
+const paymentToken = createTestToken("payments-service", undefined, {
+  user_id: undefined,
+  role: undefined,
+  client_id: "payments-service",
+  scope: "orders:pay"
+});
+
+const paymentTokenWithoutScope = createTestToken("payments-service", undefined, {
+  user_id: undefined,
+  role: undefined,
+  client_id: "payments-service",
+  scope: "profile"
+});
+
+const paymentTokenWrongClient = createTestToken("payments-service", undefined, {
+  user_id: undefined,
+  role: undefined,
+  client_id: "other-service",
+  scope: "orders:pay"
+});
+
 let mockServer;
 let appServer;
 let db;
@@ -510,6 +532,67 @@ test("Compensation releases reserved stock when order database insert fails", as
 // ------------------------------------
 // PATCH tests (2)
 // ------------------------------------
+
+test("Auth 2.4 payments-service can mark a pending order as PAID", async () => {
+  insertOrder("patch-payments-service");
+
+  const response = await send(
+    "PATCH",
+    "/api/orders/patch-payments-service/status",
+    { status: "PAID" },
+    paymentToken
+  );
+
+  assert.equal(response.status, 200);
+  const order = await response.json();
+  assert.equal(order.status, "PAID");
+});
+
+test("JWT rejects payments-service token without orders:pay scope", async () => {
+  const response = await send(
+    "PATCH",
+    "/api/orders/patch-no-scope/status",
+    { status: "PAID" },
+    paymentTokenWithoutScope
+  );
+
+  assert.equal(response.status, 401);
+});
+
+test("JWT rejects payments-service token with a mismatched client_id", async () => {
+  const response = await send(
+    "PATCH",
+    "/api/orders/patch-wrong-client/status",
+    { status: "PAID" },
+    paymentTokenWrongClient
+  );
+
+  assert.equal(response.status, 401);
+});
+
+test("payments-service cannot move an order from PAID to SHIPPED", async () => {
+  insertOrder("patch-payments-shipped", "PAID");
+
+  const response = await send(
+    "PATCH",
+    "/api/orders/patch-payments-shipped/status",
+    { status: "SHIPPED" },
+    paymentToken
+  );
+
+  assert.equal(response.status, 403);
+});
+
+test("payments-service token cannot access customer order listing", async () => {
+  const response = await send(
+    "GET",
+    "/api/orders",
+    undefined,
+    paymentToken
+  );
+
+  assert.equal(response.status, 403);
+});
 
 test("PATCH allows CUSTOMER to mark their own PENDING_PAYMENT order as PAID", async () => {
   const response = await send(

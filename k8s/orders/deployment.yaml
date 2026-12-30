@@ -51,10 +51,15 @@ spec:
               value: "inventory-service:50051"
             - name: SHIPPING_URL
               value: "http://shipping-service:8086"
+            - name: JWT_PUBLIC_KEY_FILE
+              value: "/keys/public/jwt-public.pem"
 
           volumeMounts:
             - name: orders-storage
               mountPath: /app/msoa_sqlite_databases/orders
+            - name: jwt-public-key
+              mountPath: /keys/public
+              readOnly: true
 
           startupProbe:
             httpGet:
@@ -92,3 +97,9 @@ spec:
         - name: orders-storage
           persistentVolumeClaim:
             claimName: orders-data
+        - name: jwt-public-key
+          configMap:
+            name: jwt-public-key
+            items:
+              - key: jwt-public.pem
+                path: jwt-public.pem

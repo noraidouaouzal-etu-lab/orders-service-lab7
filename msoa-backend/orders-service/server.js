@@ -56,12 +56,13 @@ function authenticate(req, res, next) {
     }
 
     let publicKey = process.env.JWT_PUBLIC_KEY;
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const publicKeyFile =
+      process.env.JWT_PUBLIC_KEY_FILE || path.join(__dirname, "jwt-public.pem");
 
-    if (!publicKey && process.env.JWT_PUBLIC_KEY_FILE) {
-      publicKey = require("node:fs").readFileSync(
-        process.env.JWT_PUBLIC_KEY_FILE,
-        "utf8"
-      );
+    if (!publicKey && fs.existsSync(publicKeyFile)) {
+      publicKey = fs.readFileSync(publicKeyFile, "utf8");
     }
 
     if (!publicKey) {
@@ -97,22 +98,58 @@ function authenticate(req, res, next) {
       payload.aud !== "msoa-api" ||
       typeof payload.sub !== "string" ||
       !payload.sub ||
-      payload.user_id !== payload.sub ||
       !Number.isFinite(payload.iat) ||
       !Number.isFinite(payload.exp) ||
       payload.iat > now + tolerance ||
       payload.exp <= now - tolerance ||
       payload.exp <= payload.iat ||
-      payload.token_type !== "access" ||
-      !["CUSTOMER", "ADMIN"].includes(payload.role)
+      payload.token_type !== "access"
     ) {
       throw new Error("JWT claims are invalid or expired.");
+    }
+
+    // Auth 2.4 service-to-service principal.
+    if (
+      payload.sub === "payments-service" ||
+      payload.client_id === "payments-service"
+    ) {
+      const scopes = Array.isArray(payload.scope)
+        ? payload.scope
+        : typeof payload.scope === "string"
+          ? payload.scope.split(/\s+/).filter(Boolean)
+          : [];
+
+      if (
+        payload.sub !== "payments-service" ||
+        payload.client_id !== "payments-service" ||
+        !scopes.includes("orders:pay")
+      ) {
+        throw new Error("Invalid payments-service identity or scope.");
+      }
+
+      req.user = {
+        id: payload.sub,
+        client_id: payload.client_id,
+        scope: scopes,
+        type: "service"
+      };
+
+      return next();
+    }
+
+    // Existing CUSTOMER / ADMIN user-token contract.
+    if (
+      payload.user_id !== payload.sub ||
+      !["CUSTOMER", "ADMIN"].includes(payload.role)
+    ) {
+      throw new Error("User JWT claims are invalid.");
     }
 
     req.user = {
       id: payload.sub,
       user_id: payload.user_id,
-      role: payload.role
+      role: payload.role,
+      type: "user"
     };
 
     return next();
@@ -122,6 +159,17 @@ function authenticate(req, res, next) {
       error: "Invalid or expired token."
     });
   }
+}
+
+// Service principals must not use customer-facing order endpoints.
+function requireUserPrincipal(req, res, next) {
+  if (req.user?.type !== "user") {
+    return res.status(403).json({
+      message: "A user token is required for this operation."
+    });
+  }
+
+  return next();
 }
 
 // ---------- Helpers ----------
@@ -234,7 +282,7 @@ app.get("/", (req, res) => {
 
 // ---------- GET all orders ----------
 
-app.get("/api/orders", authenticate, async (req, res) => {
+app.get("/api/orders", authenticate, requireUserPrincipal, async (req, res) => {
   try {
     let orders;
 
@@ -267,7 +315,7 @@ app.get("/api/orders", authenticate, async (req, res) => {
 
 // ---------- GET order by ID ----------
 
-app.get("/api/orders/:id", authenticate, async (req, res) => {
+app.get("/api/orders/:id", authenticate, requireUserPrincipal, async (req, res) => {
   try {
     const order = await db.get(`
       SELECT *
@@ -303,7 +351,7 @@ app.get("/api/orders/:id", authenticate, async (req, res) => {
 
 // ---------- POST create order ----------
 
-app.post("/api/orders", authenticate, async (req, res) => {
+app.post("/api/orders", authenticate, requireUserPrincipal, async (req, res) => {
   let stockReserved = false;
   let normalizedItems = [];
 
@@ -559,7 +607,21 @@ app.patch("/api/orders/:id/status", authenticate, async (req, res) => {
       });
     }
 
-    if (req.user.role !== "ADMIN") {
+    if (req.user.type === "service") {
+      // payments-service is restricted to the payment transition only.
+      if (
+        req.user.client_id !== "payments-service" ||
+        !req.user.scope.includes("orders:pay") ||
+        order.status !== "PENDING_PAYMENT" ||
+        status !== "PAID"
+      ) {
+        return res.status(403).json({
+          message: "payments-service can only pay pending orders with orders:pay scope."
+        });
+      }
+    } else if (req.user.role !== "ADMIN") {
+      // Temporary compatibility: CUSTOMER can still pay their own order
+      // until the Payments service is validated end-to-end with Auth 2.4.
       if (String(order.user_id) !== String(req.user.id)) {
         return res.status(403).json({
           message: "You can only update your own orders."
@@ -612,7 +674,7 @@ app.patch("/api/orders/:id/status", authenticate, async (req, res) => {
 
 // ---------- POST cancel order ----------
 
-app.post("/api/orders/:id/cancel", authenticate, async (req, res) => {
+app.post("/api/orders/:id/cancel", authenticate, requireUserPrincipal, async (req, res) => {
   let originalStatus = null;
 
   try {

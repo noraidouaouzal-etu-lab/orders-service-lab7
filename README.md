@@ -1,4 +1,4 @@
-﻿# Orders Microservice — MSOA TP7, TP8 & TP9
+# Orders Microservice — MSOA TP7, TP8 & TP9
 
 Individual repository for the Orders microservice.
 
@@ -57,10 +57,12 @@ kubectl apply -f k8s/orders/hpa.yaml
 - Memory request: 128Mi
 - Memory limit: 256Mi
 
-## Security limitation — payment status
+## Security limitation ? payment status
 
-**Known limitation:** A customer can mark their own order as `PAID` without completing a real payment. With the current Auth 2.3 integration, Orders accepts the customer's JWT for the `PENDING_PAYMENT` → `PAID` transition to preserve the existing payment flow.
+**Auth 2.4 service-to-service authorization:** Orders locally verifies RS256 access tokens using the Auth public key. The `payments-service` principal must have `sub=payments-service`, `client_id=payments-service`, and the `orders:pay` scope. This service token is authorized only for the `PENDING_PAYMENT` -> `PAID` transition. It cannot access customer-facing order endpoints or perform other status transitions.
 
-**Planned solution:** Use a service token issued for `payments-service`, with the `orders:pay` scope, and validate that scope in Orders. This requires coordinated changes across Auth, Payments and Orders, followed by end-to-end testing.
+**Public key configuration:** Kubernetes mounts the `jwt-public.pem` key from the `jwt-public-key` ConfigMap at `/keys/public/jwt-public.pem`. Orders reads it through `JWT_PUBLIC_KEY_FILE`.
 
-Until that solution is implemented, changing the order status to `PAID` must not be treated as proof that payment was actually received.
+**Temporary compatibility limitation:** Until Payments has been validated end-to-end with the Auth 2.4 service token, a CUSTOMER can still mark their own order as `PAID` from `PENDING_PAYMENT`. This compatibility path is intentionally retained to avoid breaking the existing payment flow. It must be removed only after successful end-to-end validation with Payments.
+
+Changing an order status to `PAID` is not, by itself, proof that payment was actually received or confirmed by a payment provider.

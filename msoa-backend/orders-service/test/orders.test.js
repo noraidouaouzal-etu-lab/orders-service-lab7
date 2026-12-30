@@ -470,10 +470,15 @@ test("PATCH /api/orders/:id/status rejects an invalid transition", async () => {
 test("Cancel order in PENDING_PAYMENT status and store OrderCancelled event", async () => {
   insertOrder("cancel-pending");
 
+  const previousReleaseCalls = releaseCalls;
+
   const response = await send(
     "POST",
     "/api/orders/cancel-pending/cancel"
   );
+
+  assert.equal(releaseCalls, previousReleaseCalls,
+    "Cancellation must not release stock directly.");
 
   assert.equal(response.status, 200);
 
@@ -503,10 +508,15 @@ test("Cancel order in PENDING_PAYMENT status and store OrderCancelled event", as
 test("Cancel order in PAID status and store OrderCancelled event", async () => {
   insertOrder("cancel-paid", "PAID");
 
+  const previousReleaseCalls = releaseCalls;
+
   const response = await send(
     "POST",
     "/api/orders/cancel-paid/cancel"
   );
+
+  assert.equal(releaseCalls, previousReleaseCalls,
+    "Cancellation must not release stock directly.");
 
   assert.equal(response.status, 200);
 

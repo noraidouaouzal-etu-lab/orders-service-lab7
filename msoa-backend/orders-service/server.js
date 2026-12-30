@@ -546,8 +546,6 @@ app.patch("/api/orders/:id/status", authenticate, async (req, res) => {
 // ---------- POST cancel order ----------
 
 app.post("/api/orders/:id/cancel", authenticate, async (req, res) => {
-  let stockReleased = false;
-  let items = [];
   let originalStatus = null;
 
   try {
@@ -604,13 +602,7 @@ app.post("/api/orders/:id/cancel", authenticate, async (req, res) => {
         message: "Cannot cancel an order that has already been shipped."
       });
     }
-
-    items = await getOrderItems(orderId);
     originalStatus = order.status;
-
-    // Release reserved stock.
-    await releaseStock(items);
-    stockReleased = true;
 
     // Update order status and save OrderCancelled event atomically.
     const occurredAt = new Date().toISOString();
@@ -699,24 +691,10 @@ app.post("/api/orders/:id/cancel", authenticate, async (req, res) => {
       }
     );
 
-    stockReleased = false;
-
     res.json(await mapOrder(cancelledOrder));
 
   } catch (error) {
     console.error("Error cancelling order:", error);
-
-    // Restore stock if cancellation failed after releasing it.
-    if (stockReleased) {
-      try {
-        await reserveStock(items);
-      } catch (reserveError) {
-        console.error(
-          "CRITICAL: Could not restore stock after failed cancellation:",
-          reserveError
-        );
-      }
-    }
 
     res.status(error.status || 500).json({
       message: error.message || "Failed to cancel order."

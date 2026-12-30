@@ -25,7 +25,7 @@ app.use(express.json());
 
 // ---------- Authentication ----------
 
-async function authenticate(req, res, next) {
+function authenticate(req, res, next) {
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -36,31 +36,90 @@ async function authenticate(req, res, next) {
   }
 
   try {
-    const response = await fetch(`${AUTH_URL}/api/auth/me`, {
-      method: "GET",
-      headers: {
-        Authorization: authHeader
-      }
-    });
+    const token = authHeader.slice(7);
+    const parts = token.split(".");
 
-    const user = await response.json();
+    if (parts.length !== 3 || parts.some(part => !part)) {
+      throw new Error("Malformed JWT.");
+    }
 
-    if (!response.ok || !user.id) {
-      return res.status(401).json({
-        message: user.message || "Invalid or expired token.",
-        error: user.error || "Invalid or expired token."
+    const [encodedHeader, encodedPayload, encodedSignature] = parts;
+    const header = JSON.parse(
+      Buffer.from(encodedHeader, "base64url").toString("utf8")
+    );
+    const payload = JSON.parse(
+      Buffer.from(encodedPayload, "base64url").toString("utf8")
+    );
+
+    if (header.alg !== "RS256") {
+      throw new Error("Unsupported JWT algorithm.");
+    }
+
+    let publicKey = process.env.JWT_PUBLIC_KEY;
+
+    if (!publicKey && process.env.JWT_PUBLIC_KEY_FILE) {
+      publicKey = require("node:fs").readFileSync(
+        process.env.JWT_PUBLIC_KEY_FILE,
+        "utf8"
+      );
+    }
+
+    if (!publicKey) {
+      console.error("JWT public key is not configured.");
+      return res.status(503).json({
+        message: "Authentication is not configured.",
+        error: "JWT public key is not configured."
       });
     }
 
-    req.user = user;
-    next();
+    const signingInput = Buffer.from(
+      encodedHeader + "." + encodedPayload
+    );
 
+    const signature = Buffer.from(encodedSignature, "base64url");
+
+    const signatureValid = crypto.verify(
+      "RSA-SHA256",
+      signingInput,
+      publicKey,
+      signature
+    );
+
+    if (!signatureValid) {
+      throw new Error("Invalid JWT signature.");
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+    const tolerance = 30;
+
+    if (
+      payload.iss !== "msoa-auth" ||
+      payload.aud !== "msoa-api" ||
+      typeof payload.sub !== "string" ||
+      !payload.sub ||
+      payload.user_id !== payload.sub ||
+      !Number.isFinite(payload.iat) ||
+      !Number.isFinite(payload.exp) ||
+      payload.iat > now + tolerance ||
+      payload.exp <= now - tolerance ||
+      payload.exp <= payload.iat ||
+      payload.token_type !== "access" ||
+      !["CUSTOMER", "ADMIN"].includes(payload.role)
+    ) {
+      throw new Error("JWT claims are invalid or expired.");
+    }
+
+    req.user = {
+      id: payload.sub,
+      user_id: payload.user_id,
+      role: payload.role
+    };
+
+    return next();
   } catch (error) {
-    console.error("Auth service error:", error.message);
-
-    return res.status(503).json({
-      message: "Authentication service unavailable.",
-      error: "Authentication service unavailable."
+    return res.status(401).json({
+      message: "Invalid or expired token.",
+      error: "Invalid or expired token."
     });
   }
 }

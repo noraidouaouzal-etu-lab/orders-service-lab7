@@ -7,6 +7,44 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const Database = require("better-sqlite3");
+const crypto = require("node:crypto");
+
+const testKeys = crypto.generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: "spki", format: "pem" },
+  privateKeyEncoding: { type: "pkcs8", format: "pem" }
+});
+
+function createTestToken(userId, role = "CUSTOMER", overrides = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const header = { alg: "RS256", typ: "JWT" };
+  const payload = {
+    iss: "msoa-auth",
+    aud: "msoa-api",
+    sub: userId,
+    user_id: userId,
+    role,
+    token_type: "access",
+    iat: now,
+    exp: now + 1800,
+    jti: crypto.randomUUID(),
+    ...overrides
+  };
+
+  const encodedHeader = Buffer.from(JSON.stringify(header)).toString("base64url");
+  const encodedPayload = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signingInput = encodedHeader + "." + encodedPayload;
+  const signature = crypto.sign(
+    "RSA-SHA256",
+    Buffer.from(signingInput),
+    testKeys.privateKey
+  ).toString("base64url");
+
+  return signingInput + "." + signature;
+}
+
+const customerToken = createTestToken("user-1");
+const adminToken = createTestToken("admin-1", "ADMIN");
 
 let mockServer;
 let appServer;
@@ -49,7 +87,7 @@ function insertOrder(id, status = "PENDING_PAYMENT") {
 }
 
 // Send requests with CUSTOMER or ADMIN token
-async function send(method, route, body, token = "valid-token") {
+async function send(method, route, body, token = customerToken) {
   return fetch(`${baseUrl}${route}`, {
     method,
     headers: {
@@ -79,32 +117,11 @@ test.before(async () => {
   db.close();
 
   process.env.ORDERS_DB_PATH = dbPath;
+  process.env.JWT_PUBLIC_KEY = testKeys.publicKey;
 
   // Mock external services.
   mockServer = http.createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
-
-    // Auth service
-    if (req.url === "/api/auth/me") {
-      if (req.headers.authorization === "Bearer valid-token") {
-        return res.end(JSON.stringify({
-          id: "user-1",
-          role: "CUSTOMER"
-        }));
-      }
-
-      if (req.headers.authorization === "Bearer admin-token") {
-        return res.end(JSON.stringify({
-          id: "admin-1",
-          role: "ADMIN"
-        }));
-      }
-
-      res.statusCode = 401;
-      return res.end(JSON.stringify({
-        message: "Invalid token"
-      }));
-    }
 
     // Catalog service (API v2: price = { amount, currency })
     if (req.method === "GET" && req.url === "/v2/products/1?currency=MAD") {
@@ -143,7 +160,7 @@ test.before(async () => {
       );
 
       // Verify that Orders forwards the authorization token.
-      if (req.headers.authorization !== "Bearer valid-token") {
+      if (req.headers.authorization !== `Bearer ${customerToken}`) {
         res.statusCode = 401;
         return res.end(JSON.stringify({
           message: "Missing authorization token."
@@ -218,6 +235,7 @@ test.after(async () => {
   }
 
   delete process.env.ORDERS_DB_PATH;
+  delete process.env.JWT_PUBLIC_KEY;
   delete process.env.AUTH_URL;
   delete process.env.CATALOG_URL;
   delete process.env.INVENTORY_URL;
@@ -244,6 +262,62 @@ test("GET /api/orders rejects invalid tokens", async () => {
   assert.equal(response.status, 401);
 });
 
+
+test("JWT rejects a token signed with an untrusted key", async () => {
+  const attacker = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const now = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({
+    iss: "msoa-auth", aud: "msoa-api", sub: "user-1",
+    user_id: "user-1", role: "CUSTOMER", token_type: "access",
+    iat: now, exp: now + 1800
+  })).toString("base64url");
+  const input = header + "." + payload;
+  const signature = crypto.sign("RSA-SHA256", Buffer.from(input), attacker.privateKey).toString("base64url");
+  const response = await send("GET", "/api/orders", undefined, input + "." + signature);
+  assert.equal(response.status, 401);
+});
+
+test("JWT rejects expired tokens", async () => {
+  const token = createTestToken("user-1", "CUSTOMER", {
+    exp: Math.floor(Date.now() / 1000) - 120
+  });
+  const response = await send("GET", "/api/orders", undefined, token);
+  assert.equal(response.status, 401);
+});
+
+test("JWT rejects an incorrect issuer", async () => {
+  const token = createTestToken("user-1", "CUSTOMER", { iss: "wrong-issuer" });
+  const response = await send("GET", "/api/orders", undefined, token);
+  assert.equal(response.status, 401);
+});
+
+test("JWT rejects an incorrect audience", async () => {
+  const token = createTestToken("user-1", "CUSTOMER", { aud: "wrong-audience" });
+  const response = await send("GET", "/api/orders", undefined, token);
+  assert.equal(response.status, 401);
+});
+
+test("JWT rejects a non-access token", async () => {
+  const token = createTestToken("user-1", "CUSTOMER", { token_type: "refresh" });
+  const response = await send("GET", "/api/orders", undefined, token);
+  assert.equal(response.status, 401);
+});
+
+test("JWT rejects HS256 algorithm", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({
+    iss: "msoa-auth", aud: "msoa-api", sub: "user-1",
+    user_id: "user-1", role: "CUSTOMER", token_type: "access",
+    iat: now, exp: now + 1800
+  })).toString("base64url");
+  const input = header + "." + payload;
+  const signature = crypto.createHmac("sha256", "test-secret").update(input).digest("base64url");
+  const response = await send("GET", "/api/orders", undefined, input + "." + signature);
+  assert.equal(response.status, 401);
+});
+
 test("GET /api/orders returns only the authenticated user's orders", async () => {
   const response = await send("GET", "/api/orders");
 
@@ -265,7 +339,7 @@ test("ADMIN can see all users' orders", async () => {
     "GET",
     "/api/orders",
     undefined,
-    "admin-token"
+    adminToken
   );
 
   assert.equal(response.status, 200);
@@ -282,7 +356,7 @@ test("ADMIN can access another user's order details", async () => {
     "GET",
     "/api/orders/order-2",
     undefined,
-    "admin-token"
+    adminToken
   );
 
   assert.equal(response.status, 200);

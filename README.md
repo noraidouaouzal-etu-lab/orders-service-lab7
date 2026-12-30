@@ -56,3 +56,11 @@ kubectl apply -f k8s/orders/hpa.yaml
 - CPU limit: 500m
 - Memory request: 128Mi
 - Memory limit: 256Mi
+
+## Security limitation — payment status
+
+**Known limitation:** A customer can mark their own order as `PAID` without completing a real payment. With the current Auth 2.3 integration, Orders accepts the customer's JWT for the `PENDING_PAYMENT` → `PAID` transition to preserve the existing payment flow.
+
+**Planned solution:** Use a service token issued for `payments-service`, with the `orders:pay` scope, and validate that scope in Orders. This requires coordinated changes across Auth, Payments and Orders, followed by end-to-end testing.
+
+Until that solution is implemented, changing the order status to `PAID` must not be treated as proof that payment was actually received.

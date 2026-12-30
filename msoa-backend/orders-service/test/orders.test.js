@@ -511,17 +511,61 @@ test("Compensation releases reserved stock when order database insert fails", as
 // PATCH tests (2)
 // ------------------------------------
 
-test("PATCH /api/orders/:id/status accepts a valid transition", async () => {
+test("PATCH allows CUSTOMER to mark their own PENDING_PAYMENT order as PAID", async () => {
   const response = await send(
     "PATCH",
     "/api/orders/order-1/status",
-    { status: "PAID" }
+    { status: "PAID" },
+    customerToken
   );
 
   assert.equal(response.status, 200);
 
   const order = await response.json();
+  assert.equal(order.status, "PAID");
+});
 
+test("PATCH rejects CUSTOMER when updating another user's order", async () => {
+  insertOrder("patch-other-owner");
+  db.prepare("UPDATE orders SET user_id = ? WHERE id = ?")
+    .run("user-2", "patch-other-owner");
+
+  const response = await send(
+    "PATCH",
+    "/api/orders/patch-other-owner/status",
+    { status: "PAID" },
+    customerToken
+  );
+
+  assert.equal(response.status, 403);
+});
+
+test("PATCH rejects CUSTOMER transitions other than PENDING_PAYMENT to PAID", async () => {
+  insertOrder("patch-customer-invalid");
+
+  const response = await send(
+    "PATCH",
+    "/api/orders/patch-customer-invalid/status",
+    { status: "SHIPPED" },
+    customerToken
+  );
+
+  assert.equal(response.status, 403);
+});
+
+test("PATCH /api/orders/:id/status allows ADMIN valid transitions", async () => {
+  insertOrder("patch-admin-valid");
+
+  const response = await send(
+    "PATCH",
+    "/api/orders/patch-admin-valid/status",
+    { status: "PAID" },
+    adminToken
+  );
+
+  assert.equal(response.status, 200);
+
+  const order = await response.json();
   assert.equal(order.status, "PAID");
 });
 
@@ -531,7 +575,8 @@ test("PATCH /api/orders/:id/status rejects an invalid transition", async () => {
   const response = await send(
     "PATCH",
     "/api/orders/patch-invalid/status",
-    { status: "DELIVERED" }
+    { status: "DELIVERED" },
+    adminToken
   );
 
   assert.equal(response.status, 400);

@@ -559,10 +559,18 @@ app.patch("/api/orders/:id/status", authenticate, async (req, res) => {
       });
     }
 
-    if (String(order.user_id) !== String(req.user.id)) {
-      return res.status(403).json({
-        message: "You are not allowed to update this order."
-      });
+    if (req.user.role !== "ADMIN") {
+      if (String(order.user_id) !== String(req.user.id)) {
+        return res.status(403).json({
+          message: "You can only update your own orders."
+        });
+      }
+
+      if (order.status !== "PENDING_PAYMENT" || status !== "PAID") {
+        return res.status(403).json({
+          message: "Customers can only mark their own pending orders as PAID."
+        });
+      }
     }
 
     const transitions = {
